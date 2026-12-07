@@ -30,8 +30,6 @@ ap.add_argument('--qs-hours', type=float, default=0, metavar='H',
                 help='patch 13 (experimental): after H hours in quick standby fall back to deep standby (needs patch 9)')
 ap.add_argument('--no-lang-menu', action='store_true',
                 help='patch 14: hide the menu-language item (use with build.sh --langs eng)')
-ap.add_argument('--cec-early-route', action='store_true',
-                help='patch 15 (experimental): send <Set Stream Path> right at CEC system init (wakes the HDMI source ~1.7 s sooner)')
 ap.add_argument('--cec-debug', action='store_true',
                 help='diagnostic: print all CEC traffic on the UART from boot (needs patch 7/8 and the K region)')
 ap.add_argument('-q', '--quiet', action='store_true', help='no disassembly listing')
@@ -392,30 +390,6 @@ if a.qs_hours:
     k_end = asm(D2, prog, labels)
     wr(0xcf3124, JAL(D1))
     wr(0xcf309c, JAL(D2))          # delay slot keeps "addiu a3,zero,1000"
-
-# ---- Patch 15 (--cec-early-route): wake the HDMI source sooner after power-on ---------------
-# At system init NovoCECController handles event 0x2a: if CEC is enabled (byte 0x3b) it calls
-# 0xd64230, which broadcasts <Request Active Source> and queries the known devices. The
-# <Set Stream Path> that actually wakes a source in standby comes ~1.7 s later, after a poll of
-# all logical addresses, from the virtual method at vtable offset 0x48 (0xd62b9c, routes CEC
-# to the current input). The call at 0xd664b8 now goes through a cave that runs that method
-# first and then the original 0xd64230.
-if a.cec_early_route:
-    assert use_k
-    RAS, RAS_CALL, VT = 0xd64230, 0xd664b8, 0x10df500
-    assert rd(RAS_CALL) == JAL(RAS) and rd(RAS_CALL + 4) == MOVE(A0, S0)
-    assert rd(RAS + 0x48) == 0x24060085 and rd(VT + 0x48) == 0xd62b9c and rd(0xd62b9c) == 0x9082003b
-    T9 = 25
-    ER = k_end
-    er = [ADDIU(SP, SP, -0x20), SW(RA, 0x1c, SP), SW(A0, 0x18, SP),
-          LW(V0, 0, A0), LW(T9, 0x48, V0),
-          (T9 << 21) | (RA << 11) | 9, NOP,          # jalr t9 (a0 = this)
-          LW(A0, 0x18, SP),
-          JAL(RAS), NOP,
-          LW(RA, 0x1c, SP), JR(RA), ADDIU(SP, SP, 0x20)]
-    for k, w in enumerate(er): wr(ER + 4 * k, w)
-    k_end = ER + 4 * len(er)
-    wr(RAS_CALL, JAL(ER))
 
 # ---- Diagnostic (--cec-debug): print CEC traffic from boot (g_ice_debug |= 0x800) ------------
 # g_ice_debug (0x154d430, .bss) gates the [ICE_CEC] prints; the console command
