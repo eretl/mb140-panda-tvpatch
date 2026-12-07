@@ -30,6 +30,8 @@ ap.add_argument('--qs-hours', type=float, default=0, metavar='H',
                 help='patch 13 (experimental): after H hours in quick standby fall back to deep standby (needs patch 9)')
 ap.add_argument('--no-lang-menu', action='store_true',
                 help='patch 14: hide the menu-language item (use with build.sh --langs eng)')
+ap.add_argument('--cec-debug', action='store_true',
+                help='diagnostic: print all CEC traffic on the UART from boot (needs patch 7/8 and the K region)')
 ap.add_argument('-q', '--quiet', action='store_true', help='no disassembly listing')
 a = ap.parse_args()
 assert 100 <= a.cec_ms <= 0x7fff and 0 <= a.ver <= 0xff
@@ -388,6 +390,18 @@ if a.qs_hours:
     k_end = asm(D2, prog, labels)
     wr(0xcf3124, JAL(D1))
     wr(0xcf309c, JAL(D2))          # delay slot keeps "addiu a3,zero,1000"
+
+# ---- Diagnostic (--cec-debug): print CEC traffic from boot (g_ice_debug |= 0x800) ------------
+# g_ice_debug (0x154d430, .bss) gates the [ICE_CEC] prints; the console command
+# "set_ice_debug_flag 1-0x00000800" sets it only at run time. Here the patch 7/8 wrapper in
+# main() stores it before calling ICE_LowPowerModeForceStandby.
+if a.cec_debug:
+    assert a.qs_ac and use_k and rd(C1 + 8) == JAL(0x4cd3fc)
+    DBG = k_end
+    for k, w in enumerate([LUI(T0, 0x155), ADDIU(T1, ZERO, 0x800), J(0x4cd3fc), SW(T1, -0x2bd0, T0)]):
+        wr(DBG + 4 * k, w)
+    k_end = DBG + 16
+    wr(C1 + 8, JAL(DBG))
 
 if use_k:
     assert k_end <= K1
