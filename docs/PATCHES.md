@@ -1,0 +1,83 @@
+# Patch details
+
+Target: `aurora.elf` from the mtd3 squashfs of firmware V.2.45.1.2. It is MIPS32 little-endian,
+non-PIC, with no symbol table. Addresses are virtual addresses. Names come from strings and
+log messages in the binary.
+
+Code space for the larger patches comes from two console command handlers that only run
+on the PHILIPS brand profile: `ENTERACTIVESTANDBY` (0xabbe24–0xabbf54) and
+`EXITACTIVESTANDBY` (0xabbf54–0xabc084). The handlers become `jr ra` and the rest of each
+handler holds the new code. A few global words live in the page slack between the end of
+`.bss` (0x16033b4) and the heap start (0x1604000):
+
+| address | use |
+|---|---|
+| 0x1603fec | timestamp (ms) of leaving standby (patch 9) |
+| 0x1603ff0 | "mains power-on → quick standby" one-shot flag (patch 7) |
+| 0x1603ff4 | backlight block state (patch 8) |
+| 0x1603ff8 | backlight block deadline (patch 8) |
+
+## 1 – CEC "remote will control …" popup
+`AutoMessagePrompt` sets a 3000 ms default timeout (field 0x221c). The call at 0xac5d04
+to the dialog's `exec` (0xddd114) goes through a 3-word cave (default 0xab7c24) that stores
+`--cec-ms` into the field first.
+
+## 2 – Quick Standby always allowed
+The config getter `QuickStandby/MenuControl` (0xcea4a8) becomes `return 1`.
+
+## 3 – Quick Standby menu item
+In the *Other settings* item builder, the visibility branch for `QUICK_STANDBY`
+(`beqz v0` at 0xb1a850) is replaced by a `nop`.
+
+## 4 – Version
+`lui v0,0x022d; addiu v0,v0,0x0102` (V.2.45.1.2) at 0x4da13c: the low byte becomes `--ver`.
+
+## 5 – HDMI-control hint
+The `HINT_HDMI_CONTROL` popup called `setTimeoutSec(15)`. The `jal` at 0xaf908c now jumps
+past the multiply inside that function, and its delay slot loads `--cec-ms` directly.
+
+## 6 – Power Up Mode after a power cut
+`ICE_LowPowerModeForceStandby` (0x4cd3fc) returned "power on" whenever the
+`fti_completed` flag in `/conf/power_up_params.bin` was not 1. That flag gets reset by
+`RestoreDefaultPowerUpParams`. The check (`bne` at 0x4cd560) is removed.
+
+## 7/8 – Quick standby after mains power-on, dark
+`main()` calls `ICE_LowPowerModeForceStandby` at 0x52048c. This call now goes through a
+wrapper. When the result is "standby" and the exit type (global 0x14aa028) is 0, meaning a
+mains power-on, the wrapper sets the flag and returns "boot normally".
+
+At the end of `MainWindow` init (0xade420), when the flag is set, the code creates a
+`KeyEvent(0x21f)` (POWER) and posts it to the UI event queue. The application then enters
+quick standby exactly as if the remote had been pressed.
+
+To avoid a visible flash of the UI, the panel/backlight enable function (0x5056c8,
+`a0` = on/off) is hooked:
+
+- **block = 1:** "on" requests are ignored from early boot.
+- **block = 2:** after the POWER event, "on" is still ignored until the first "off" (standby
+  reached) or a 10 s deadline.
+
+## 9 – No main menu after leaving standby
+`StandbyController::setDeviceStandbyStatus` (0xcf3554) records the time when it is called
+with `0`. The MainWindow MENU handler (0xadc29c) returns "handled" without doing anything
+for `--nomenu-ms` (default 5000) after that moment. Later presses of MENU work normally.
+
+## UI theme (`ui/build_ui.py`)
+`dynamic_ui/dali_img.bin` is a concatenation of 512 PNG/GIF files. `dali_img.txt` is the
+index:
+
+- First line: the count.
+- Each following line: `<frames> <name> <hash> <w> <h> <size> <flag>`.
+
+The hash only depends on the name, so the theme keeps names, order and dimensions and
+rewrites only the size column.
+
+- Neutral pixels are mapped by luminance to a graphite palette.
+- Cyan and red accents become bamboo green.
+- The large backgrounds are blurred to remove the glossy rays.
+- Brand logos and red "record" icons stay untouched.
+- GIF animations get only their colour tables patched, so frames and timing are unchanged.
+- The Home/Store/My-menu icons, the dialog icons, Settings/Sources/Live-TV and the welcome
+  screen are drawn from scratch by `ui/art.py` and `ui/art2.py`.
+
+The fonts (`dali_font_*`) and the layouts (`dali_svg.*`) are not modified.

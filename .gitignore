@@ -1,0 +1,16 @@
+# Never commit firmware: it is copyrighted by the manufacturer and device specific.
+*.bin
+*.elf
+*.img
+*.sqfs
+*.squashfs
+*.db
+dynamic_ui/
+out/
+build/
+dump/
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
