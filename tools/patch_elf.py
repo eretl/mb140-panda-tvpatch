@@ -20,6 +20,8 @@ ap.add_argument('--no-qs-ac', dest='qs_ac', action='store_false', help='disable 
 ap.add_argument('--no-qs-dark', dest='qs_dark', action='store_false', help='disable the dark boot (no backlight flash) part of patch 7/8')
 ap.add_argument('--no-no-menu', dest='no_menu', action='store_false', help='disable patch 9 (no main menu right after power-on)')
 ap.add_argument('--nomenu-ms', type=int, default=5000)
+ap.add_argument('--fast-hdmi', action='store_true',
+                help='patch 10 (experimental): skip the redundant HDMI hot-plug cut at the first source selection after boot')
 ap.add_argument('-q', '--quiet', action='store_true', help='no disassembly listing')
 a = ap.parse_args()
 assert 100 <= a.cec_ms <= 0x7fff and 0 <= a.ver <= 0xff
@@ -165,11 +167,13 @@ if a.qs_ac:
     wr(0xade420, J(C2))
 
 # ---- Patch 9: no main menu during the first seconds after leaving standby -------------------
-if a.no_menu:
-    G0, G1 = 0xabbf54, 0xabc084   # EXITACTIVESTANDBY console handler (PHILIPS only) = code space
+G0, G1 = 0xabbf54, 0xabc084       # EXITACTIVESTANDBY console handler (PHILIPS only) = code space
+g_end = G0 + 8
+if a.no_menu or a.fast_hdmi:
     assert rd(G0) == 0x27bdffc8 and rd(G0 + 4) == 0xafb0002c and rd(0xabbfe0) == 0x2405021f
     assert rd(0xac19d4) == 0x24c6bf54
     wr(G0, JR(RA)); wr(G0 + 4, NOP)
+if a.no_menu:
     C4 = G0 + 8                    # StandbyController::setDeviceStandbyStatus(this, in_standby)
     c4 = [ANDI(T0, A1, 0xff), BNEZ(T0, 12), NOP,
           ADDIU(SP, SP, -0x20), SW(RA, 0x1c, SP), SW(A0, 0x18, SP),
@@ -189,13 +193,35 @@ if a.no_menu:
     for k, w in enumerate(c4): wr(C4 + 4 * k, w)
     for k, w in enumerate(c5): wr(C5 + 4 * k, w)
     g_end = C5 + 4 * len(c5)
-    assert g_end <= G1
-    for va in range(g_end, G1, 4):
-        wr(va, NOP)
     assert rd(0xcf3554) == 0x27bdffd0 and rd(0xcf3558) == 0xafb10028 and rd(0xcf355c) == 0xafb00024
     wr(0xcf3554, J(C4)); wr(0xcf3558, NOP)
     assert rd(0xadc29c) == 0x27bdd328 and rd(0xadc2a0) == 0xafb02cc8 and rd(0xadc2a4) == 0x00808021
     wr(0xadc29c, J(C5)); wr(0xadc2a0, NOP)
+
+# ---- Patch 10 (--fast-hdmi): no second HDMI hot-plug cut right after boot -------------------
+# ICE_VideoSelectSource drops HPD (+DDC) of the HDMI port before switching to it; the matching
+# enable in ICE_VideoStart then waits until HPD was low for >= 520 ms and the source device has
+# to redo EDID/HDCP. At boot mapi_HardwareInit has just done the same cut on all ports, so the
+# first one coming from ICE_VideoSelectSource is skipped (later source switches are unchanged).
+HPD_LO = 0x3fe8                   # 0x1603fe8: "first HDMI select done" flag
+if a.fast_hdmi:
+    HPD_FN, HPD_CALL = 0x52e2d8, 0x581644
+    assert rd(HPD_CALL) == JAL(HPD_FN) and rd(HPD_CALL + 4) in (0x00002021, 0x00002025), hex(rd(HPD_CALL + 4))  # move a0,zero
+    assert rd(HPD_FN) == 0x24a2ffe9 and rd(HPD_FN + 0x20) == 0x309200ff, hex(rd(HPD_FN))  # addiu v0,a1,-0x17 ; andi s2,a0,0xff
+    C6 = g_end
+    c6 = [ANDI(T0, A0, 0xff),
+          BNEZ(T0, 6), LUI(T1, G_HI),     # enabling -> original
+          LW(T2, HPD_LO, T1),
+          BNEZ(T2, 3), ADDIU(T3, ZERO, 1),  # already done once -> original
+          JR(RA), SW(T3, HPD_LO, T1),       # first cut after boot: skip it, remember
+          J(HPD_FN), NOP]
+    for k, w in enumerate(c6): wr(C6 + 4 * k, w)
+    g_end = C6 + 4 * len(c6)
+    wr(HPD_CALL, JAL(C6))
+if a.no_menu or a.fast_hdmi:
+    assert g_end <= G1
+    for va in range(g_end, G1, 4):
+        wr(va, NOP)
 
 if a.qs_dark:
     assert rd(0x5056c8) == 0x27bdffd0 and rd(0x5056cc) == 0xafb20024 and rd(0x5056d0) == 0x3c120155

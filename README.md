@@ -25,6 +25,7 @@ to each device.
 | 6 | Menu *Power Up Mode* is respected after a mains power cut | Stock firmware ignores it when an internal flag gets reset |
 | 7, 8 | After mains power-on, the TV goes to **quick standby** with the backlight kept off (no flash), not deep standby | The first power-on with the remote is instant |
 | 9 | The main menu does not open by itself during the first 5 s after power-on | Sets without tuned channels pop it up every time |
+| 10 | *(optional, `--fast-hdmi`, experimental)* The first HDMI source selection after boot no longer cuts hot-plug again | Picture from the HDMI device appears sooner after a cold start |
 | UI | **Panda theme**: graphite backgrounds, bamboo-green accents, flat icons, a panda as the Home icon, a new welcome screen | Modern look. Text, fonts and layout stay as in stock |
 
 Technical details: [docs/PATCHES.md](docs/PATCHES.md). Every patch checks the original

@@ -62,6 +62,17 @@ To avoid a visible flash of the UI, the panel/backlight enable function (0x5056c
 with `0`. The MainWindow MENU handler (0xadc29c) returns "handled" without doing anything
 for `--nomenu-ms` (default 5000) after that moment. Later presses of MENU work normally.
 
+## 10 – Faster HDMI picture after a cold start (`--fast-hdmi`, experimental)
+`ICE_VideoSelectSource` drops HPD and DDC of the HDMI port (`set_hpd(0, port)` at 0x52e2d8,
+called from 0x581644) before it switches to that port. The matching enable in
+`ICE_VideoStart` waits until HPD has been low for at least 520 ms and then another 100 ms.
+After that, the source device has to redo EDID, HDCP and its output setup.
+
+During boot, `mapi_HardwareInit` has already done the same cut on all ports about 6 s
+earlier, so the cut from the first source selection after boot is redundant. The call goes
+through a small cave that skips only that first disable (flag at 0x1603fe8). Every later
+source switch behaves as in stock firmware.
+
 ## UI theme (`ui/build_ui.py`)
 `dynamic_ui/dali_img.bin` is a concatenation of 512 PNG/GIF files. `dali_img.txt` is the
 index:
