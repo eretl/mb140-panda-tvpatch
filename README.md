@@ -24,12 +24,13 @@ to each device.
 | 4 | Version shown as `V.2.45.1.107` | Easy to tell a patched set from a stock one |
 | 6 | Menu *Power Up Mode* is respected after a mains power cut | Stock firmware ignores it when an internal flag gets reset |
 | 7, 8 | After mains power-on, the TV goes to **quick standby** with the backlight kept off (no flash), not deep standby | The first power-on with the remote is instant |
-| 9 | The main menu does not open by itself during the first 5 s after power-on | Sets without tuned channels pop it up every time |
+| 9 | The main menu does not open by itself after power-on (5 s after leaving quick standby, 25 s after a cold boot) | Sets without tuned channels pop it up every time |
 | 10 | *(optional, `--fast-hdmi`, experimental)* The first HDMI source selection after boot no longer cuts hot-plug again | Picture from the HDMI device appears sooner after a cold start |
 | 11 | *(optional, `--defer-db-backup 20000`, experimental)* The settings DB is flushed to flash 20 s after boot instead of during boot | Less flash and CPU contention while the app starts |
 | 12 | *(optional, `--qs-delay 4000`, experimental)* After mains power-on the TV enters quick standby 4 s after the UI starts, once CEC is running, instead of right away | The first CEC power-on from a source after a mains cut works on the first press |
 | 13 | *(optional, `--qs-hours 3`, experimental)* Quick standby lasts only H hours, then the TV falls back to deep standby | Fast power-on in the evening, ~0.5 W instead of ~5 W overnight |
 | 14 | *(optional, `--no-lang-menu`)* The menu-language item disappears from Settings > System > Language | Use with `--langs eng`: one UI language, nothing to switch |
+| 15 | *(optional, `--cec-fast-poll`)* At CEC start the TV polls only addresses 1–5 before routing, and waits 20 ms instead of 50 ms after each poll | `<Set Stream Path>` reaches the source ~1.2 s sooner, so the HDMI picture appears ~1.3 s sooner |
 | L | *(optional, `build.sh --langs eng,cze`)* The language profile keeps text only for the listed languages (1.7 MB → 0.16 MB) | The app parses the dictionary twice during boot; a smaller file shortens startup. Texts missing in the selected menu language fall back to English (the dictionary builder does this) |
 | UI | **Panda theme**: graphite backgrounds, bamboo-green accents, flat icons, a panda as the Home icon, a new welcome screen | Modern look. Text, fonts and layout stay as in stock |
 

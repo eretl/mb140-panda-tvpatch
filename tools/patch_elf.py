@@ -20,6 +20,8 @@ ap.add_argument('--no-qs-ac', dest='qs_ac', action='store_false', help='disable 
 ap.add_argument('--no-qs-dark', dest='qs_dark', action='store_false', help='disable the dark boot (no backlight flash) part of patch 7/8')
 ap.add_argument('--no-no-menu', dest='no_menu', action='store_false', help='disable patch 9 (no main menu right after power-on)')
 ap.add_argument('--nomenu-ms', type=int, default=5000)
+ap.add_argument('--nomenu-boot-ms', type=int, default=25000,
+                help='patch 9: after a cold boot (no standby wake-up yet) ignore MENU until this many ms since boot')
 ap.add_argument('--fast-hdmi', action='store_true',
                 help='patch 10 (experimental): skip the redundant HDMI hot-plug cut at the first source selection after boot')
 ap.add_argument('--defer-db-backup', type=int, default=0, metavar='MS',
@@ -32,9 +34,12 @@ ap.add_argument('--no-lang-menu', action='store_true',
                 help='patch 14: hide the menu-language item (use with build.sh --langs eng)')
 ap.add_argument('--cec-debug', action='store_true',
                 help='diagnostic: print all CEC traffic on the UART from boot (needs patch 7/8 and the K region)')
+ap.add_argument('--cec-fast-poll', action='store_true',
+                help='patch 15: boot "poll all" only LA 1-5 + 20 ms poll gap, so Set Stream Path is not queued behind it')
 ap.add_argument('-q', '--quiet', action='store_true', help='no disassembly listing')
 a = ap.parse_args()
 assert 100 <= a.cec_ms <= 0x7fff and 0 <= a.ver <= 0xff
+assert 0 <= a.nomenu_ms <= 0x7fff and 0 <= a.nomenu_boot_ms <= 0x7fff
 if not a.qs_ac:
     a.qs_dark = False
 
@@ -227,8 +232,9 @@ if a.no_menu:
           JAL(GETMS), SW(A1, 0x14, SP),
           LW(RA, 0x1c, SP), LW(A0, 0x18, SP), LW(A1, 0x14, SP), ADDIU(SP, SP, 0x20),
           LUI(T0, G_HI), LW(T1, TS_LO, T0),
-          SUBU(T1, V0, T1), SLTIU(T1, T1, a.nomenu_ms),
-          BEQZ(T1, 3), NOP,
+          BEQZ(T1, 3), SLTIU(T2, V0, a.nomenu_boot_ms),   # no wake-up yet (cold boot): ms since boot
+          SUBU(T1, V0, T1), SLTIU(T2, T1, a.nomenu_ms),
+          BEQZ(T2, 3), NOP,
           JR(RA), ADDIU(V0, ZERO, 1),             # too soon: swallow MENU, report handled
           ADDIU(SP, SP, -0x2cd8), SW(S0, 0x2cc8, SP), J(0xadc2a4), NOP]
     for k, w in enumerate(c4): wr(C4 + 4 * k, w)
@@ -402,6 +408,17 @@ if a.cec_debug:
         wr(DBG + 4 * k, w)
     k_end = DBG + 16
     wr(C1 + 8, JAL(DBG))
+
+# ---- Patch 15 (--cec-fast-poll): Set Stream Path no longer waits behind the boot poll -----
+# The ecl CEC thread (0x809890) serves one FIFO. A "poll all" request (LA 0xf) is expanded
+# into 14 single polls (LA 1..14) at the queue tail, each followed by a 50 ms sleep, so the
+# Routing Change / Set Stream Path queued when the HDMI input gets selected waited ~1.6 s.
+# Expand "poll all" to LA 1..5 only (TV-relevant playback/recorder/tuner/audio; the TV
+# re-polls every unknown LA one by one right afterwards anyway) and sleep 20 ms after a poll.
+if a.cec_fast_poll:
+    assert rd(0x809950) == ADDIU(20, ZERO, 0xe) and rd(0x809988) == ADDIU(4, ZERO, 0x32)
+    wr(0x809950, ADDIU(20, ZERO, 5))
+    wr(0x809988, ADDIU(4, ZERO, 0x14))
 
 if use_k:
     assert k_end <= K1

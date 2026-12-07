@@ -62,6 +62,11 @@ To avoid a visible flash of the UI, the panel/backlight enable function (0x5056c
 with `0`. The MainWindow MENU handler (0xadc29c) returns "handled" without doing anything
 for `--nomenu-ms` (default 5000) after that moment. Later presses of MENU work normally.
 
+After a cold boot from deep standby (quick standby off) there is no such moment yet
+(timestamp 0), and the app opens the menu about 15.5 s after boot. While the timestamp is
+0, MENU is ignored until `--nomenu-boot-ms` (default 25000) ms since boot
+(`MsOS_GetSystemTime`).
+
 ## 10 – Faster HDMI picture after a cold start (`--fast-hdmi`, experimental)
 `ICE_VideoSelectSource` drops HPD and DDC of the HDMI port (`set_hpd(0, port)` at 0x52e2d8,
 called from 0x581644) before it switches to that port. The matching enable in
@@ -141,6 +146,18 @@ The Language dialog builder (0xb0d264) loops `s7 = 0..12`. Item 0 is the menu la
 (`LANGUAGE_HEADING_SYSTEM`); items 1–12 are the audio, subtitle and teletext languages.
 Both paths that build item 0 now jump to the loop increment (`j 0xb0df64` at 0xb0d318;
 the `beqz` at 0xb0d330 is retargeted to it). The other items stay.
+
+## 15 – Set Stream Path not queued behind the boot poll (`--cec-fast-poll`)
+The ecl CEC thread (0x809890) serves one FIFO (push 0xa44ef8). A poll request for LA 0xf
+("poll all") is expanded into single polls of LA 1..14 at the queue tail (loop at 0x80994c).
+Each poll waits about 65 ms for the NACK and then sleeps 50 ms (0x809988). The Routing
+Change / `<Set Stream Path>` that the HDMI source selection queues right afterwards waited
+about 1.6 s, and the source only wakes up after it arrives.
+
+The expansion now polls LA 1..5 only (`addiu s4,zero,5` at 0x809950). The TV then polls
+every still unknown LA one by one anyway, so LA 6–14 are still found. The sleep after a
+poll is now 20 ms. Measured from `<Request Active Source>`: `<Set Stream Path>` +1.79 s →
++0.54 s, video shown 1.35 s sooner (TV's own "ZAPPING TIME VIDEO SHOW END" 15241 → 13890 ms).
 
 ## L – Language profile trimmed (`build.sh --langs`, `tools/trim_langprofile.py`)
 `/vendor/mb140_langprofile.bin` (1 777 046 B) is an `EFSL` profile container. Its type-4 entry
