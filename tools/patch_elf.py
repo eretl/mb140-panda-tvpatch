@@ -26,6 +26,8 @@ ap.add_argument('--defer-db-backup', type=int, default=0, metavar='MS',
                 help='patch 11 (experimental): no settings-DB flush to flash before MS ms after boot (e.g. 20000)')
 ap.add_argument('--qs-delay', type=int, default=0, metavar='MS',
                 help='patch 7/8 variant: post the POWER key MS ms after UI init instead of immediately (lets CEC start first)')
+ap.add_argument('--qs-hours', type=float, default=0, metavar='H',
+                help='patch 13 (experimental): after H hours in quick standby fall back to deep standby (needs patch 9)')
 ap.add_argument('-q', '--quiet', action='store_true', help='no disassembly listing')
 a = ap.parse_args()
 assert 100 <= a.cec_ms <= 0x7fff and 0 <= a.ver <= 0xff
@@ -39,10 +41,11 @@ rd, wr = e.rd, e.wr
 JAL = lambda t: 0x0c000000 | ((t >> 2) & 0x3ffffff)
 J = lambda t: 0x08000000 | ((t >> 2) & 0x3ffffff)
 def I(op, rs, rt, im): return (op << 26) | (rs << 21) | (rt << 16) | (im & 0xffff)
-ZERO, V0, V1, A0, A1, A2, T0, T1, T2, T3, S0, S1, S2, SP, RA = 0, 2, 3, 4, 5, 6, 8, 9, 10, 11, 16, 17, 18, 29, 31
+ZERO, V0, V1, A0, A1, A2, A3, T0, T1, T2, T3, T4, S0, S1, S2, SP, RA = 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 29, 31
 ADDIU = lambda rt, rs, im: I(9, rs, rt, im)
 SLTIU = lambda rt, rs, im: I(11, rs, rt, im)
 ANDI = lambda rt, rs, im: I(12, rs, rt, im)
+ORI = lambda rt, rs, im: I(13, rs, rt, im)
 LUI = lambda rt, im: I(15, 0, rt, im)
 LW = lambda rt, off, base: I(0x23, base, rt, off)
 SW = lambda rt, off, base: I(0x2b, base, rt, off)
@@ -50,6 +53,10 @@ MOVE = lambda rd_, rs: (rs << 21) | (rd_ << 11) | 0x21               # addu rd, 
 SUBU = lambda rd_, rs, rt: (rs << 21) | (rt << 16) | (rd_ << 11) | 0x23
 SLTU = lambda rd_, rs, rt: (rs << 21) | (rt << 16) | (rd_ << 11) | 0x2b
 JR = lambda rs: (rs << 21) | 8
+DIVU = lambda rs, rt: (rs << 21) | (rt << 16) | 0x1b
+MFLO = lambda rd_: (rd_ << 11) | 0x12
+BGTZ = lambda rs, off: I(7, rs, 0, off)
+BRA = lambda off: I(4, 0, 0, off)                      # b off
 BNE = lambda rs, rt, off: I(5, rs, rt, off)
 BEQZ = lambda rs, off: I(4, rs, 0, off)
 BNEZ = lambda rs, off: I(5, rs, 0, off)
@@ -60,6 +67,7 @@ NEW = 0x12eaed0            # PLT operator new
 # globals live in the page slack after .bss end (0x16033b4) below the heap start (0x1604000)
 G_HI = 0x160
 TS_LO, FLAG_LO, BLK_LO, DL_LO = 0x3fec, 0x3ff0, 0x3ff4, 0x3ff8
+QST_LO = 0x3fe0                     # 0x1603fe0: time (ms) the current quick standby started (--qs-hours)
 PEND_LO = 0x3fe4                    # 0x1603fe4: time (ms) to post the delayed POWER key (--qs-delay)
 
 # ---- Patch 1: CEC "remote will control <device>" popup 3000 ms -> cec_ms --------------------
@@ -205,6 +213,11 @@ if a.no_menu:
               BEQZ(T2, 3), NOP,
               SW(ZERO, PEND_LO, T1),
               SW(ZERO, BLK_LO, T1)] + c4
+    if a.qs_hours:
+        # leaving standby (in_standby == 0): end of the timed quick-standby session
+        c4 = [ANDI(T0, A1, 0xff),
+              BNEZ(T0, 2), LUI(T1, G_HI),
+              SW(ZERO, QST_LO, T1)] + c4
     C5 = C4 + 4 * len(c4)         # MainWindow MENU key handler
     c5 = [ADDIU(SP, SP, -0x20), SW(RA, 0x1c, SP), SW(A0, 0x18, SP),
           JAL(GETMS), SW(A1, 0x14, SP),
@@ -258,17 +271,30 @@ if a.fast_hdmi:
 # ---- Periodic hook (patch 11 and --qs-delay) ------------------------------------------------
 # Code space: the factory serial-console command CONTRASTDOWN (0xabc1a4..0xabc48c).
 K0, K1 = 0xabc1a4, 0xabc48c
-if a.defer_db_backup or (a.qs_ac and a.qs_delay):
+use_k = a.defer_db_backup or (a.qs_ac and a.qs_delay) or a.qs_hours
+if use_k:
     assert rd(K0) == 0x27bdffa0 and rd(K0 + 4) == 0xafb0003c and rd(K1) == 0x27bdffa0      # CONTRASTDOWN / CONTRASTUP prologues
+    wr(K0, JR(RA)); wr(K0 + 4, NOP)
+k_end = K0 + 8
+
+def asm(base, prog, labels):
+    """write prog at base; a tuple (fn, *args, 'label') is a branch to a label"""
+    for k, w in enumerate(prog):
+        if isinstance(w, tuple):
+            fn, args = w[0], w[1:]
+            w = fn(*args[:-1], labels[args[-1]] - (k + 1))
+        wr(base + 4 * k, w)
+    return base + 4 * len(prog)
+
+if a.defer_db_backup or (a.qs_ac and a.qs_delay):
     assert rd(0x93efd4) == 0x92020052 and rd(0x93efd8) == 0x10400019     # lbu v0,0x52(s0) ; beqz v0,0x93f040
     assert rd(0x93efdc) == 0x8fbf002c and rd(0x93f040) == 0x8fb20028     # lw ra,0x2c(sp)  ; lw s2,0x28(sp)
     if a.defer_db_backup:
         assert 1000 <= a.defer_db_backup <= 0x7fff
-    wr(K0, JR(RA)); wr(K0 + 4, NOP)
-    C7 = K0 + 8
+    C7 = k_end
     prog, labels = [], {}
     def L(name): labels[name] = len(prog)
-    def B(fn, *args): prog.append((fn, args))            # branch with label as last arg
+    def B(fn, *args): prog.append((fn,) + args)          # branch with label as last arg
     E = prog.append
     E(ADDIU(SP, SP, -0x20)); E(SW(RA, 0x1c, SP))
     E(JAL(GETMS)); E(NOP)
@@ -295,17 +321,76 @@ if a.defer_db_backup or (a.qs_ac and a.qs_delay):
     B(BNEZ, V0, 'ret'); E(NOP)
     L('clean'); E(J(0x93f040)); E(LW(RA, 0x2c, SP))      # original "nothing to do" path
     L('ret'); E(JR(RA)); E(NOP)                          # ra = 0x93efdc -> backup
-    for k, w in enumerate(prog):
-        if isinstance(w, tuple):
-            fn, args = w
-            w = fn(*args[:-1], labels[args[-1]] - (k + 1))
-        wr(C7 + 4 * k, w)
-    k_end = C7 + 4 * len(prog)
+    k_end = asm(C7, prog, labels)
+    wr(0x93efd4, JAL(C7)); wr(0x93efd8, NOP)
+
+# ---- Patch 13 (--qs-hours H): quick standby only for H hours, then deep standby ------------
+# StandbyController::enterStandbyMode (0xcf30d4) asks the settings whether Quick Standby is on
+# (0xcf3124). In quick standby it arms its wake-up timer (setWakeupTimer 0xcf3038, seconds in
+# this+0xe4); when that fires, the controller goes through the STANDBY state and calls
+# enterStandbyMode again. The decision now answers "Quick Standby on" only until H hours
+# after the quick standby started, and the timer is shortened so the re-check happens at H
+# hours. Then the normal deep-standby path is taken. Waking up clears the start time (patch 9
+# hook of setDeviceStandbyStatus).
+if a.qs_hours:
+    assert a.no_menu, '--qs-hours needs patch 9'
+    QMS = int(a.qs_hours * 3600000)
+    assert 60000 <= QMS <= 48 * 3600000
+    assert rd(0xcf3124) == JAL(0xd06708) and rd(0xcf3128) in (0x02209021, 0x02209025)   # move s2,s1
+    assert rd(0xd06708) == JR(RA) and rd(0xd0670c) == 0x908201d1                      # lbu v0,0x1d1(a0)
+    assert rd(0xcf309c) == LW(V1, 0xe4, S0) and rd(0xcf30a0) == ADDIU(A3, ZERO, 0x3e8)
+    assert rd(0xcf30a4) == LW(A0, 0, V0)
+    D1 = k_end                     # replaces "jal QuickStandbyEnabled" in enterStandbyMode
+    prog, labels = [], {}
+    def L(name): labels[name] = len(prog)
+    def B(fn, *args): prog.append((fn,) + args)
+    E = prog.append
+    E(ADDIU(SP, SP, -0x20)); E(SW(RA, 0x1c, SP))
+    E(JAL(0xd06708)); E(NOP)                             # v0 = Quick Standby enabled
+    B(BEQZ, V0, 'out'); E(NOP)
+    E(SW(V0, 0x18, SP))
+    E(JAL(GETMS)); E(NOP)
+    E(LUI(T0, G_HI)); E(LW(T1, QST_LO, T0))
+    B(BNEZ, T1, 'have'); E(NOP)
+    E(SW(V0, QST_LO, T0))                                # first entry: session starts now
+    B(BEQZ, ZERO, 'keep'); E(NOP)
+    L('have'); E(SUBU(T2, V0, T1))                       # elapsed ms
+    E(LUI(T3, QMS >> 16)); E(ORI(T3, T3, QMS & 0xffff))
+    E(SLTU(T2, T2, T3))
+    B(BNEZ, T2, 'keep'); E(NOP)
+    B(BEQZ, ZERO, 'out'); E(MOVE(V0, ZERO))              # time is up -> deep standby
+    L('keep'); E(LW(V0, 0x18, SP))
+    L('out'); E(LW(RA, 0x1c, SP)); E(JR(RA)); E(ADDIU(SP, SP, 0x20))
+    k_end = asm(D1, prog, labels)
+    D2 = k_end                     # replaces "lw v1,0xe4(s0)" in setWakeupTimer: cap to time left
+    prog, labels = [], {}
+    E = prog.append
+    E(LW(V1, 0xe4, S0))
+    E(LUI(T0, G_HI)); E(LW(T1, QST_LO, T0))
+    B(BEQZ, T1, 'done'); E(NOP)                          # no timed session running
+    E(ADDIU(SP, SP, -0x20)); E(SW(RA, 0x1c, SP)); E(SW(V0, 0x18, SP)); E(SW(A3, 0x14, SP))
+    E(JAL(GETMS)); E(SW(V1, 0x10, SP))
+    E(LUI(T0, G_HI)); E(LW(T1, QST_LO, T0))
+    E(SUBU(T2, V0, T1))                                  # elapsed ms
+    E(LUI(T3, QMS >> 16)); E(ORI(T3, T3, QMS & 0xffff))
+    E(SUBU(T3, T3, T2))                                  # ms left
+    B(BGTZ, T3, 'pos'); E(NOP)
+    E(ADDIU(T3, ZERO, 1000))
+    L('pos'); E(ADDIU(T4, ZERO, 1000)); E(DIVU(T3, T4)); E(MFLO(T3)); E(ADDIU(T3, T3, 1))   # s left (+1)
+    E(LW(V1, 0x10, SP))
+    E(SLTU(T4, T3, V1))
+    B(BEQZ, T4, 'rest'); E(NOP)
+    E(MOVE(V1, T3))                                      # timer = min(original, time left)
+    L('rest'); E(LW(RA, 0x1c, SP)); E(LW(V0, 0x18, SP)); E(LW(A3, 0x14, SP)); E(ADDIU(SP, SP, 0x20))
+    L('done'); E(JR(RA)); E(NOP)
+    k_end = asm(D2, prog, labels)
+    wr(0xcf3124, JAL(D1))
+    wr(0xcf309c, JAL(D2))          # delay slot keeps "addiu a3,zero,1000"
+
+if use_k:
     assert k_end <= K1
     for va in range(k_end, K1, 4):
         wr(va, NOP)
-    wr(0x93efd4, JAL(C7)); wr(0x93efd8, NOP)
-
 if a.no_menu or a.fast_hdmi:
     assert g_end <= G1
     for va in range(g_end, G1, 4):
@@ -316,8 +401,8 @@ if a.qs_dark:
     wr(0x5056c8, J(C3)); wr(0x5056cc, NOP)
 
 e.save(a.dst)
-print('patched %s -> %s  (cec %d ms, version V.2.45.1.%d, qs_ac=%s qs_dark=%s qs_delay=%s no_menu=%s fast_hdmi=%s defer_db=%s)'
-      % (a.src, a.dst, a.cec_ms, a.ver, a.qs_ac, a.qs_dark, a.qs_delay, a.no_menu, a.fast_hdmi, a.defer_db_backup))
+print('patched %s -> %s  (cec %d ms, version V.2.45.1.%d, qs_ac=%s qs_dark=%s qs_delay=%s qs_hours=%s no_menu=%s fast_hdmi=%s defer_db=%s)'
+      % (a.src, a.dst, a.cec_ms, a.ver, a.qs_ac, a.qs_dark, a.qs_delay, a.qs_hours, a.no_menu, a.fast_hdmi, a.defer_db_backup))
 if not a.quiet:
     for va, n in ((CALL - 8, 5), (CAVE - 8, 6), (QS, 4), (BR - 8, 4), (VER - 4, 3), (H - 4, 4), (F - 4, 4)):
         e.dis(va, n)

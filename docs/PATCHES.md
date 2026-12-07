@@ -106,6 +106,36 @@ If the TV enters standby while the key is still pending (someone pressed POWER o
 screen), `setDeviceStandbyStatus` cancels it and lifts the backlight block, so the next
 wake-up is normal. This guard needs patch 9 (on by default).
 
+## 13 – Quick standby for a limited time (`--qs-hours H`, experimental)
+In quick standby the set draws about 5 W, because the SoC, scaler, HDMI receiver and tuner
+keep running. `ICE_HardwareActiveStandby` only switches off the panel and backlight and
+mutes the amplifier. In deep standby only the PM microcontroller stays powered.
+
+`StandbyController::enterStandbyMode` (0xcf30d4) reads the Quick Standby setting at
+0xcf3124. In quick standby it then arms its wake-up timer (`setWakeupTimer` 0xcf3038,
+seconds in `this+0xe4`). When the timer fires, the controller goes through its STANDBY state
+(0xcf7984, `calculateWakeupTime`) and calls `enterStandbyMode` again. The firmware uses
+this round trip for its overnight update and channel searches.
+
+The patch hooks both places:
+
+- **0xcf3124:** the setting reads as "on" only until H hours after the quick standby began.
+  The start time is kept at 0x1603fe0.
+- **0xcf309c:** the timer is shortened to the time left, so the re-check happens at H hours.
+
+After H hours the stock deep-standby branch runs, as if Quick Standby were switched off in
+the menu. Waking up (`setDeviceStandbyStatus(0)`, the patch 9 hook) clears the start time.
+Needs patch 9.
+
+The factory console (UART) has commands for measuring what else draws power in quick
+standby:
+
+- `Panel 0/1`
+- `amp_mute 0/1`
+- `set_usb_enable 0/1`
+- `ci_power_off` / `ci_power_on`
+- `gpio_get N`
+
 ## UI theme (`ui/build_ui.py`)
 `dynamic_ui/dali_img.bin` is a concatenation of 512 PNG/GIF files. `dali_img.txt` is the
 index:
