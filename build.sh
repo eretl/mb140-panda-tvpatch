@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build a patched mtd3 (squashfs "VENDOR" partition) image from YOUR OWN dump of it.
 #
-#   ./build.sh mtd3_original.bin out_dir [--no-ui] [-- extra args for tools/patch_elf.py]
+#   ./build.sh mtd3_original.bin out_dir [--no-ui] [--langs eng,cze] [-- extra args for tools/patch_elf.py]
+#
+#   --langs  keep only these UI languages in mb140_langprofile.bin (faster boot, see docs)
 #
 # Needs: Linux or WSL, squashfs-tools (unsquashfs/mksquashfs with xz), python3 with
 # pillow + pyelftools (pip install -r requirements.txt). Set PYTHON=... to use another interpreter.
@@ -12,11 +14,17 @@ PART_SIZE=$((0xa90000))                 # size of the mtd3 partition on the MB14
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="${PYTHON:-python3}"
 
-[ $# -ge 2 ] || { sed -n '2,8p' "$0"; exit 1; }
+[ $# -ge 2 ] || { sed -n '2,10p' "$0"; exit 1; }
 SRC="$(realpath "$1")"; OUT="$(realpath -m "$2")"; shift 2
-UI=1
-if [ "${1:-}" = "--no-ui" ]; then UI=0; shift; fi
-[ "${1:-}" = "--" ] && shift
+UI=1; LANGS=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-ui) UI=0; shift ;;
+    --langs) LANGS="$2"; shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
 PATCH_ARGS=("$@")
 
 for t in unsquashfs mksquashfs; do command -v $t >/dev/null || { echo "missing $t (apt install squashfs-tools)"; exit 1; }; done
@@ -46,6 +54,13 @@ if [ $UI = 1 ]; then
   done
 fi
 
+if [ -n "$LANGS" ]; then
+  echo "== keeping UI languages $LANGS in mb140_langprofile.bin"
+  LP="$W/root/mb140_langprofile.bin"
+  "$PY" "$HERE/tools/trim_langprofile.py" "$LP" "$W/lp.bin" --keep "$LANGS"
+  cp "$W/lp.bin" "$LP.new"; chmod --reference="$LP" "$LP.new"; touch -r "$LP" "$LP.new"; mv "$LP.new" "$LP"
+fi
+
 printf 'mb140-panda-tvpatch build %s\n' "$(date -u +%F)" > "$W/root/TVPATCH"
 chmod 644 "$W/root/TVPATCH"; touch -r "$W/root/aurora.elf" "$W/root/TVPATCH"
 
@@ -61,7 +76,7 @@ unsquashfs -q -d "$W/check" "$OUT/mtd3_patched.bin" >/dev/null
 cmp "$W/check/aurora.elf" "$W/aurora.elf"
 diff <(cd "$W/root" && find . | sort) <(cd "$W/check" && find . | sort)
 unsquashfs -q -d "$W/orig" "$SRC" >/dev/null
-echo "changed files (expected: aurora.elf, dali_img.bin/.txt, new TVPATCH):"
+echo "changed files (expected: aurora.elf, dali_img.bin/.txt, mb140_langprofile.bin with --langs, new TVPATCH):"
 diff -rq --no-dereference "$W/orig" "$W/check" | sed 's/^/  /' || true
 echo
 echo "OK: $OUT/mtd3_patched.bin  ($(stat -c %s "$OUT/mtd3_patched.bin") bytes, squashfs $SZ, free $((PART_SIZE - SZ)))"

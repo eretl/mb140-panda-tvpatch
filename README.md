@@ -29,6 +29,7 @@ to each device.
 | 11 | *(optional, `--defer-db-backup 20000`, experimental)* The settings DB is flushed to flash 20 s after boot instead of during boot | Less flash and CPU contention while the app starts |
 | 12 | *(optional, `--qs-delay 4000`, experimental)* After mains power-on the TV enters quick standby 4 s after the UI starts, once CEC is running, instead of right away | The first CEC power-on from a source after a mains cut works on the first press |
 | 13 | *(optional, `--qs-hours 3`, experimental)* Quick standby lasts only H hours, then the TV falls back to deep standby | Fast power-on in the evening, ~0.5 W instead of ~5 W overnight |
+| L | *(optional, `build.sh --langs eng,cze`)* The language profile keeps text only for the listed languages (1.7 MB → 0.16 MB) | The app parses the dictionary twice during boot; a smaller file shortens startup. Choose only languages you use: the others lose their texts (expected to fall back to English, not tested) |
 | UI | **Panda theme**: graphite backgrounds, bamboo-green accents, flat icons, a panda as the Home icon, a new welcome screen | Modern look. Text, fonts and layout stay as in stock |
 
 Technical details: [docs/PATCHES.md](docs/PATCHES.md). Every patch checks the original
@@ -52,6 +53,8 @@ partition image.
 Options:
 
 - `./build.sh dump.bin out/ --no-ui` builds only the binary patches, without the theme.
+- `./build.sh dump.bin out/ --langs eng,cze` trims `mb140_langprofile.bin` to the listed
+  languages (`tools/trim_langprofile.py`).
 - `./build.sh dump.bin out/ -- --cec-ms 1000 --no-no-menu` passes extra options to
   `tools/patch_elf.py`. Run `python tools/patch_elf.py -h` to list them.
 - `python ui/build_ui.py dynamic_ui/ out/ --dump png/` themes only the UI bundle and
@@ -73,7 +76,7 @@ Neoficiální úpravy firmwaru pro televize s deskou Vestel MB140 (FW V.2.45.1.2
 - Vzhled „Panda“.
 - Volitelně (experimentální): rychlejší HDMI po studeném startu, odložená záloha
   nastavení, přechod do rychlého standby až po startu CEC (zapnutí přes CEC napoprvé)
-  a rychlý standby jen na pár hodin, potom úsporný hluboký standby.
+  a rychlý standby jen na pár hodin, potom úsporný hluboký standby. Volba `--langs eng,cze` ponechá texty jen v češtině a angličtině, takže start je rychlejší.
 
 Repozitář neobsahuje žádný firmware. `build.sh` upraví zálohu z vlastní televize a
 postup nahrání je v [docs/FLASHING.md](docs/FLASHING.md). Vše děláte na vlastní riziko.

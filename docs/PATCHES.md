@@ -136,6 +136,29 @@ standby:
 - `ci_power_off` / `ci_power_on`
 - `gpio_get N`
 
+## L – Language profile trimmed (`build.sh --langs`, `tools/trim_langprofile.py`)
+`/vendor/mb140_langprofile.bin` (1 777 046 B) is an `EFSL` profile container. Its type-4 entry
+"Dictionary" holds the UI strings for 38 languages:
+
+- a header with nlang = 38 and nstr = 1662, then a `(hash, offset)` table;
+- a block of language codes (3 × 38 strings);
+- 1662 records, each made of 38 NUL-terminated strings, one per language. Column 0 is
+  `eng` and column 5 is `cze`.
+
+During boot `getProfile` (0x4f370c) reads and parses the file twice, with no cache. The
+two dictionaries are built by 0xe284f4 (UI) and 0xcb15c0 (Novo), both via 0xee6a50. In the
+UART log this takes about 1.6 s.
+
+The two builds are not merged into one shared object. The UI dictionary is deleted and
+rebuilt on every language change (0xe2882c), while the Novo one stays alive, so a shared
+object would be freed while still in use.
+
+Instead the tool empties every column except the kept languages. The record and language
+counts stay the same, so the app's indexing is unchanged. The size fields and the offsets
+of the container entries after the blob are adjusted. With `eng,cze` the file shrinks to
+157 872 B. A record with no text in any kept language is left as it is. Strings that are
+missing in Czech already show the English text in stock firmware.
+
 ## UI theme (`ui/build_ui.py`)
 `dynamic_ui/dali_img.bin` is a concatenation of 512 PNG/GIF files. `dali_img.txt` is the
 index:
