@@ -29,7 +29,8 @@ to each device.
 | 11 | *(optional, `--defer-db-backup 20000`, experimental)* The settings DB is flushed to flash 20 s after boot instead of during boot | Less flash and CPU contention while the app starts |
 | 12 | *(optional, `--qs-delay 4000`, experimental)* After mains power-on the TV enters quick standby 4 s after the UI starts, once CEC is running, instead of right away | The first CEC power-on from a source after a mains cut works on the first press |
 | 13 | *(optional, `--qs-hours 3`, experimental)* Quick standby lasts only H hours, then the TV falls back to deep standby | Fast power-on in the evening, ~0.5 W instead of ~5 W overnight |
-| L | *(optional, `build.sh --langs eng,cze`)* The language profile keeps text only for the listed languages (1.7 MB → 0.16 MB) | The app parses the dictionary twice during boot; a smaller file shortens startup. Choose only languages you use: the others lose their texts (expected to fall back to English, not tested) |
+| 14 | *(optional, `--no-lang-menu`)* The menu-language item disappears from Settings > System > Language | Use with `--langs eng`: one UI language, nothing to switch |
+| L | *(optional, `build.sh --langs eng,cze`)* The language profile keeps text only for the listed languages (1.7 MB → 0.16 MB) | The app parses the dictionary twice during boot; a smaller file shortens startup. Texts missing in the selected menu language fall back to English (the dictionary builder does this) |
 | UI | **Panda theme**: graphite backgrounds, bamboo-green accents, flat icons, a panda as the Home icon, a new welcome screen | Modern look. Text, fonts and layout stay as in stock |
 
 Technical details: [docs/PATCHES.md](docs/PATCHES.md). Every patch checks the original

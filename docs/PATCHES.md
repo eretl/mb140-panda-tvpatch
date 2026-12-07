@@ -136,6 +136,12 @@ standby:
 - `ci_power_off` / `ci_power_on`
 - `gpio_get N`
 
+## 14 – No menu-language item (`--no-lang-menu`)
+The Language dialog builder (0xb0d264) loops `s7 = 0..12`. Item 0 is the menu language
+(`LANGUAGE_HEADING_SYSTEM`); items 1–12 are the audio, subtitle and teletext languages.
+Both paths that build item 0 now jump to the loop increment (`j 0xb0df64` at 0xb0d318;
+the `beqz` at 0xb0d330 is retargeted to it). The other items stay.
+
 ## L – Language profile trimmed (`build.sh --langs`, `tools/trim_langprofile.py`)
 `/vendor/mb140_langprofile.bin` (1 777 046 B) is an `EFSL` profile container. Its type-4 entry
 "Dictionary" holds the UI strings for 38 languages:
@@ -156,8 +162,8 @@ object would be freed while still in use.
 Instead the tool empties every column except the kept languages. The record and language
 counts stay the same, so the app's indexing is unchanged. The size fields and the offsets
 of the container entries after the blob are adjusted. With `eng,cze` the file shrinks to
-157 872 B. A record with no text in any kept language is left as it is. Strings that are
-missing in Czech already show the English text in stock firmware.
+157 872 B. A record with no text in any kept language is left as it is. The dictionary constructor (0xee6a50) copies the English string (column 0) whenever the
+string in the selected language is empty. So with `--langs eng` every menu language shows English.
 
 ## UI theme (`ui/build_ui.py`)
 `dynamic_ui/dali_img.bin` is a concatenation of 512 PNG/GIF files. `dali_img.txt` is the

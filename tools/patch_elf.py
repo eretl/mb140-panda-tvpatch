@@ -28,6 +28,8 @@ ap.add_argument('--qs-delay', type=int, default=0, metavar='MS',
                 help='patch 7/8 variant: post the POWER key MS ms after UI init instead of immediately (lets CEC start first)')
 ap.add_argument('--qs-hours', type=float, default=0, metavar='H',
                 help='patch 13 (experimental): after H hours in quick standby fall back to deep standby (needs patch 9)')
+ap.add_argument('--no-lang-menu', action='store_true',
+                help='patch 14: hide the menu-language item (use with build.sh --langs eng)')
 ap.add_argument('-q', '--quiet', action='store_true', help='no disassembly listing')
 a = ap.parse_args()
 assert 100 <= a.cec_ms <= 0x7fff and 0 <= a.ver <= 0xff
@@ -395,6 +397,15 @@ if a.no_menu or a.fast_hdmi:
     assert g_end <= G1
     for va in range(g_end, G1, 4):
         wr(va, NOP)
+
+# ---- Patch 14: no menu-language item in Settings > System > Language ------------------------
+# The language dialog builder (0xb0d264) loops s7 = 0..12; item 0 is the menu language
+# (LANGUAGE_HEADING_SYSTEM). Both paths that build it now jump to the loop increment.
+if a.no_lang_menu:
+    assert rd(0xb0d318) == MOVE(19, ZERO) and rd(0xb0d31c) == MOVE(S2, ZERO)
+    assert rd(0xb0d330) == BEQZ(V1, -6) and rd(0xb0df64) == ADDIU(23, 23, 1)
+    wr(0xb0d318, J(0xb0df64))          # delay slot: move s2,zero (harmless)
+    wr(0xb0d330, BEQZ(V1, -7))         # "s7-1 out of range" (s7 == 0) -> the jump above
 
 if a.qs_dark:
     assert rd(0x5056c8) == 0x27bdffd0 and rd(0x5056cc) == 0xafb20024 and rd(0x5056d0) == 0x3c120155
