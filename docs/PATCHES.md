@@ -73,6 +73,20 @@ earlier, so the cut from the first source selection after boot is redundant. The
 through a small cave that skips only that first disable (flag at 0x1603fe8). Every later
 source switch behaves as in stock firmware.
 
+## 11 – Settings DB flush deferred after boot (`--defer-db-backup MS`, experimental)
+The live settings database is `/tmp/settingsDB.db`, in RAM. A background thread (0x93efb4)
+wakes every 50 ms. When a dirty flag is set, it copies the whole DB (about 320 KB) to JFFS2
+on the SPI flash (`/conf/sqlite_db/settingsDBBackup.db`) with the sqlite backup API.
+
+Boot writes a few settings, so this full copy runs twice while `aurora.elf` is still
+demand-paging from the same flash chip. Flash program/erase cycles and JFFS2 compression
+compete with the boot.
+
+The patch replaces the dirty-flag check (0x93efd4) with a cave that reports "clean" until
+`MS` ms after boot. The flag itself stays set, so the DB is flushed as soon as the window
+ends. A setting changed inside the window and followed by a power cut inside the window
+is lost.
+
 ## UI theme (`ui/build_ui.py`)
 `dynamic_ui/dali_img.bin` is a concatenation of 512 PNG/GIF files. `dali_img.txt` is the
 index:

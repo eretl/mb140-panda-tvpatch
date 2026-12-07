@@ -22,6 +22,8 @@ ap.add_argument('--no-no-menu', dest='no_menu', action='store_false', help='disa
 ap.add_argument('--nomenu-ms', type=int, default=5000)
 ap.add_argument('--fast-hdmi', action='store_true',
                 help='patch 10 (experimental): skip the redundant HDMI hot-plug cut at the first source selection after boot')
+ap.add_argument('--defer-db-backup', type=int, default=0, metavar='MS',
+                help='patch 11 (experimental): no settings-DB flush to flash before MS ms after boot (e.g. 20000)')
 ap.add_argument('-q', '--quiet', action='store_true', help='no disassembly listing')
 a = ap.parse_args()
 assert 100 <= a.cec_ms <= 0x7fff and 0 <= a.ver <= 0xff
@@ -218,7 +220,34 @@ if a.fast_hdmi:
     for k, w in enumerate(c6): wr(C6 + 4 * k, w)
     g_end = C6 + 4 * len(c6)
     wr(HPD_CALL, JAL(C6))
-if a.no_menu or a.fast_hdmi:
+
+# ---- Patch 11 (--defer-db-backup MS): keep the boot quiet on the SPI flash ------------------
+# The live settings DB is /tmp/settingsDB.db (RAM). A background thread polls a dirty flag
+# every 50 ms (0x93efb4) and copies the whole DB (~320 KB) into JFFS2 on the SPI flash
+# (/conf/sqlite_db/settingsDBBackup.db). Boot writes a few settings, so this happens twice
+# while aurora.elf is still paging itself in from the same flash chip. Until MS ms after
+# boot the thread now treats the DB as clean; the flag stays set, so it is flushed later.
+if a.defer_db_backup:
+    assert 1000 <= a.defer_db_backup <= 0x7fff
+    assert rd(0x93efd4) == 0x92020052 and rd(0x93efd8) == 0x10400019     # lbu v0,0x52(s0) ; beqz v0,0x93f040
+    assert rd(0x93efdc) == 0x8fbf002c and rd(0x93f040) == 0x8fb20028     # lw ra,0x2c(sp)  ; lw s2,0x28(sp)
+    if not (a.no_menu or a.fast_hdmi):
+        assert rd(G0) == 0x27bdffc8 and rd(G0 + 4) == 0xafb0002c and rd(0xac19d4) == 0x24c6bf54
+        wr(G0, JR(RA)); wr(G0 + 4, NOP)
+    C7 = g_end
+    c7 = [ADDIU(SP, SP, -0x18), SW(RA, 0x14, SP),
+          JAL(GETMS), NOP,
+          LW(RA, 0x14, SP), ADDIU(SP, SP, 0x18),
+          SLTIU(T0, V0, a.defer_db_backup),
+          BNEZ(T0, 3),                    # still booting -> treat as clean (11)
+          I(0x24, S0, V0, 0x52),          # lbu v0, 0x52(s0)   dirty flag
+          BNEZ(V0, 3), NOP,               # dirty -> back to the backup code (13)
+          J(0x93f040), LW(RA, 0x2c, SP),  # clean: original "nothing to do" path
+          JR(RA), NOP]                    # ra = 0x93efdc
+    for k, w in enumerate(c7): wr(C7 + 4 * k, w)
+    g_end = C7 + 4 * len(c7)
+    wr(0x93efd4, JAL(C7)); wr(0x93efd8, NOP)
+if a.no_menu or a.fast_hdmi or a.defer_db_backup:
     assert g_end <= G1
     for va in range(g_end, G1, 4):
         wr(va, NOP)
