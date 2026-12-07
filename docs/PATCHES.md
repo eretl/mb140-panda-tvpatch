@@ -87,6 +87,25 @@ The patch replaces the dirty-flag check (0x93efd4) with a cave that reports "cle
 ends. A setting changed inside the window and followed by a power cut inside the window
 is lost.
 
+The cave lives in the factory serial-console handler `CONTRASTDOWN` (0xabc1a4–0xabc48c),
+which becomes `jr ra`. Patch 12 uses the same periodic hook.
+
+## 12 – Automatic quick standby after CEC is up (`--qs-delay MS`, experimental)
+Patch 7/8 posts the POWER key at the end of MainWindow init. At that moment the CEC stack is
+not fully running yet, so it never learns that the TV went to standby. The first
+`<Image View On>` from a source after a mains cut is then lost, and the remote of the source
+has to be pressed twice. Once the TV has been on and off by itself, CEC wakes it on the first
+press.
+
+With `--qs-delay MS`, MainWindow init only arms a timer at 0x1603fe4 (now + `MS`). The
+periodic hook of the DB backup thread (patch 11 site, every 50 ms) posts the POWER key when
+the timer expires. It also starts the backlight deadline used by patch 8. The screen stays
+dark meanwhile, though sound from the source may be heard for a moment.
+
+If the TV enters standby while the key is still pending (someone pressed POWER on the dark
+screen), `setDeviceStandbyStatus` cancels it and lifts the backlight block, so the next
+wake-up is normal. This guard needs patch 9 (on by default).
+
 ## UI theme (`ui/build_ui.py`)
 `dynamic_ui/dali_img.bin` is a concatenation of 512 PNG/GIF files. `dali_img.txt` is the
 index:

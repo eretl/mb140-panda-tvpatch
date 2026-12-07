@@ -24,6 +24,8 @@ ap.add_argument('--fast-hdmi', action='store_true',
                 help='patch 10 (experimental): skip the redundant HDMI hot-plug cut at the first source selection after boot')
 ap.add_argument('--defer-db-backup', type=int, default=0, metavar='MS',
                 help='patch 11 (experimental): no settings-DB flush to flash before MS ms after boot (e.g. 20000)')
+ap.add_argument('--qs-delay', type=int, default=0, metavar='MS',
+                help='patch 7/8 variant: post the POWER key MS ms after UI init instead of immediately (lets CEC start first)')
 ap.add_argument('-q', '--quiet', action='store_true', help='no disassembly listing')
 a = ap.parse_args()
 assert 100 <= a.cec_ms <= 0x7fff and 0 <= a.ver <= 0xff
@@ -58,6 +60,7 @@ NEW = 0x12eaed0            # PLT operator new
 # globals live in the page slack after .bss end (0x16033b4) below the heap start (0x1604000)
 G_HI = 0x160
 TS_LO, FLAG_LO, BLK_LO, DL_LO = 0x3fec, 0x3ff0, 0x3ff4, 0x3ff8
+PEND_LO = 0x3fe4                    # 0x1603fe4: time (ms) to post the delayed POWER key (--qs-delay)
 
 # ---- Patch 1: CEC "remote will control <device>" popup 3000 ms -> cec_ms --------------------
 CALL, EXEC = 0xac5d04, 0xddd114
@@ -136,6 +139,16 @@ if a.qs_ac:
           MOVE(A1, S2),
           JAL(0xe1a5c4), ADDIU(A2, ZERO, 1),      # post(queue, ev, 1)
           LW(RA, 0x85c, SP), J(0xade428), NOP]
+    if a.qs_delay:
+        # --qs-delay: only arm a timer here; the POWER key is posted later by the periodic hook
+        # (patch 11 site), when CEC and the other services have started.
+        c2 = [LUI(T0, G_HI), LW(T1, FLAG_LO, T0),
+              BEQZ(T1, 7), ADDIU(S1, ZERO, 1),    # (delay slot = original instruction)
+              SW(ZERO, FLAG_LO, T0),
+              JAL(GETMS), NOP,
+              ADDIU(V0, V0, a.qs_delay),
+              LUI(T0, G_HI), SW(V0, PEND_LO, T0), # pending POWER at now + qs_delay
+              LW(RA, 0x85c, SP), J(0xade428), NOP]
     code[C2] = c2
     end = C2 + 4 * len(c2)
     if a.qs_dark:
@@ -183,7 +196,16 @@ if a.no_menu:
           LW(RA, 0x1c, SP), LW(A0, 0x18, SP), LW(A1, 0x14, SP), ADDIU(SP, SP, 0x20),
           LUI(T0, G_HI), SW(V0, TS_LO, T0),       # timestamp = now
           ADDIU(SP, SP, -0x30), SW(S1, 0x28, SP), J(0xcf355c), NOP]
-    C5 = C4 + 4 * len(c4)          # MainWindow MENU key handler
+    if a.qs_ac and a.qs_delay:
+        # entering standby while the delayed POWER is still pending (user/CEC pressed POWER on
+        # the dark screen): cancel it and lift the backlight block, so the next wake-up is normal
+        c4 = [ANDI(T0, A1, 0xff),
+              BEQZ(T0, 6), LUI(T1, G_HI),
+              LW(T2, PEND_LO, T1),
+              BEQZ(T2, 3), NOP,
+              SW(ZERO, PEND_LO, T1),
+              SW(ZERO, BLK_LO, T1)] + c4
+    C5 = C4 + 4 * len(c4)         # MainWindow MENU key handler
     c5 = [ADDIU(SP, SP, -0x20), SW(RA, 0x1c, SP), SW(A0, 0x18, SP),
           JAL(GETMS), SW(A1, 0x14, SP),
           LW(RA, 0x1c, SP), LW(A0, 0x18, SP), LW(A1, 0x14, SP), ADDIU(SP, SP, 0x20),
@@ -221,33 +243,70 @@ if a.fast_hdmi:
     g_end = C6 + 4 * len(c6)
     wr(HPD_CALL, JAL(C6))
 
+# ---- Patch 12 (--qs-delay MS): enter the automatic quick standby only after CEC is up -------
+# Patch 7/8 posts the POWER key right at the end of MainWindow init. At that moment the CEC
+# stack is not fully running, so it never learns that the TV went to standby and the first
+# <Image View On> from a source after a mains cut is lost (POWER on the remote via CEC had to
+# be pressed twice). With --qs-delay the key is posted MS ms later from the periodic hook
+# below; the screen stays dark (backlight block) meanwhile.
 # ---- Patch 11 (--defer-db-backup MS): keep the boot quiet on the SPI flash ------------------
 # The live settings DB is /tmp/settingsDB.db (RAM). A background thread polls a dirty flag
 # every 50 ms (0x93efb4) and copies the whole DB (~320 KB) into JFFS2 on the SPI flash
 # (/conf/sqlite_db/settingsDBBackup.db). Boot writes a few settings, so this happens twice
 # while aurora.elf is still paging itself in from the same flash chip. Until MS ms after
 # boot the thread now treats the DB as clean; the flag stays set, so it is flushed later.
-if a.defer_db_backup:
-    assert 1000 <= a.defer_db_backup <= 0x7fff
+# ---- Periodic hook (patch 11 and --qs-delay) ------------------------------------------------
+# Code space: the factory serial-console command CONTRASTDOWN (0xabc1a4..0xabc48c).
+K0, K1 = 0xabc1a4, 0xabc48c
+if a.defer_db_backup or (a.qs_ac and a.qs_delay):
+    assert rd(K0) == 0x27bdffa0 and rd(K0 + 4) == 0xafb0003c and rd(K1) == 0x27bdffa0      # CONTRASTDOWN / CONTRASTUP prologues
     assert rd(0x93efd4) == 0x92020052 and rd(0x93efd8) == 0x10400019     # lbu v0,0x52(s0) ; beqz v0,0x93f040
     assert rd(0x93efdc) == 0x8fbf002c and rd(0x93f040) == 0x8fb20028     # lw ra,0x2c(sp)  ; lw s2,0x28(sp)
-    if not (a.no_menu or a.fast_hdmi):
-        assert rd(G0) == 0x27bdffc8 and rd(G0 + 4) == 0xafb0002c and rd(0xac19d4) == 0x24c6bf54
-        wr(G0, JR(RA)); wr(G0 + 4, NOP)
-    C7 = g_end
-    c7 = [ADDIU(SP, SP, -0x18), SW(RA, 0x14, SP),
-          JAL(GETMS), NOP,
-          LW(RA, 0x14, SP), ADDIU(SP, SP, 0x18),
-          SLTIU(T0, V0, a.defer_db_backup),
-          BNEZ(T0, 3),                    # still booting -> treat as clean (11)
-          I(0x24, S0, V0, 0x52),          # lbu v0, 0x52(s0)   dirty flag
-          BNEZ(V0, 3), NOP,               # dirty -> back to the backup code (13)
-          J(0x93f040), LW(RA, 0x2c, SP),  # clean: original "nothing to do" path
-          JR(RA), NOP]                    # ra = 0x93efdc
-    for k, w in enumerate(c7): wr(C7 + 4 * k, w)
-    g_end = C7 + 4 * len(c7)
+    if a.defer_db_backup:
+        assert 1000 <= a.defer_db_backup <= 0x7fff
+    wr(K0, JR(RA)); wr(K0 + 4, NOP)
+    C7 = K0 + 8
+    prog, labels = [], {}
+    def L(name): labels[name] = len(prog)
+    def B(fn, *args): prog.append((fn, args))            # branch with label as last arg
+    E = prog.append
+    E(ADDIU(SP, SP, -0x20)); E(SW(RA, 0x1c, SP))
+    E(JAL(GETMS)); E(NOP)
+    E(SW(V0, 0x18, SP))                                  # now
+    if a.qs_ac and a.qs_delay:
+        E(LUI(T0, G_HI)); E(LW(T1, PEND_LO, T0))
+        B(BEQZ, T1, 'nopend'); E(SLTU(T2, V0, T1))       # nothing pending
+        B(BNEZ, T2, 'nopend'); E(NOP)                    # not yet
+        E(SW(ZERO, PEND_LO, T0))
+        E(ADDIU(T1, V0, 10000)); E(SW(T1, DL_LO, T0) if a.qs_dark else NOP)
+        E(ADDIU(T2, ZERO, 2)); E(SW(T2, BLK_LO, T0) if a.qs_dark else NOP)
+        E(JAL(NEW)); E(ADDIU(A0, ZERO, 0x10))
+        E(SW(V0, 0x14, SP)); E(MOVE(A0, V0))
+        E(JAL(0xe26a64)); E(ADDIU(A1, ZERO, 0x21f))      # KeyEvent(ev, POWER)
+        E(LUI(V0, 0x158)); E(LW(A0, 0x1ff0, V0))         # UI event queue
+        E(LW(A1, 0x14, SP))
+        E(JAL(0xe1a5c4)); E(ADDIU(A2, ZERO, 1))          # post(queue, ev, 1)
+        L('nopend')
+    E(LW(V0, 0x18, SP)); E(LW(RA, 0x1c, SP)); E(ADDIU(SP, SP, 0x20))
+    if a.defer_db_backup:
+        E(SLTIU(T0, V0, a.defer_db_backup))
+        B(BNEZ, T0, 'clean')                             # still booting -> treat as clean
+    E(I(0x24, S0, V0, 0x52))                             # lbu v0, 0x52(s0)   dirty flag
+    B(BNEZ, V0, 'ret'); E(NOP)
+    L('clean'); E(J(0x93f040)); E(LW(RA, 0x2c, SP))      # original "nothing to do" path
+    L('ret'); E(JR(RA)); E(NOP)                          # ra = 0x93efdc -> backup
+    for k, w in enumerate(prog):
+        if isinstance(w, tuple):
+            fn, args = w
+            w = fn(*args[:-1], labels[args[-1]] - (k + 1))
+        wr(C7 + 4 * k, w)
+    k_end = C7 + 4 * len(prog)
+    assert k_end <= K1
+    for va in range(k_end, K1, 4):
+        wr(va, NOP)
     wr(0x93efd4, JAL(C7)); wr(0x93efd8, NOP)
-if a.no_menu or a.fast_hdmi or a.defer_db_backup:
+
+if a.no_menu or a.fast_hdmi:
     assert g_end <= G1
     for va in range(g_end, G1, 4):
         wr(va, NOP)
@@ -257,8 +316,8 @@ if a.qs_dark:
     wr(0x5056c8, J(C3)); wr(0x5056cc, NOP)
 
 e.save(a.dst)
-print('patched %s -> %s  (cec %d ms, version V.2.45.1.%d, qs_ac=%s qs_dark=%s no_menu=%s)'
-      % (a.src, a.dst, a.cec_ms, a.ver, a.qs_ac, a.qs_dark, a.no_menu))
+print('patched %s -> %s  (cec %d ms, version V.2.45.1.%d, qs_ac=%s qs_dark=%s qs_delay=%s no_menu=%s fast_hdmi=%s defer_db=%s)'
+      % (a.src, a.dst, a.cec_ms, a.ver, a.qs_ac, a.qs_dark, a.qs_delay, a.no_menu, a.fast_hdmi, a.defer_db_backup))
 if not a.quiet:
     for va, n in ((CALL - 8, 5), (CAVE - 8, 6), (QS, 4), (BR - 8, 4), (VER - 4, 3), (H - 4, 4), (F - 4, 4)):
         e.dis(va, n)
